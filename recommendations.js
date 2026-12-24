@@ -213,6 +213,7 @@ export async function browse({ collection = "", filter = "", cursor = "", refres
 export function parts(row) {
   return (row.pages ?? []).map(page => ({
     title: text(page.part),
+    coverURL: cover(page.first_frame),
     partID: count(page.cid) ? String(page.cid) : undefined,
     durationSeconds: count(page.duration)
   })).filter(page => page.title);
@@ -224,7 +225,7 @@ export function collection(row) {
     const id = text(episode.bvid) || text(archive?.bvid);
     const title = text(episode.title) || text(archive?.title);
     if (!/^BV[a-zA-Z0-9]+$/.test(id) || !title) return undefined;
-    return { title, durationSeconds: count(archive?.duration), ref: { kind: "video", id } };
+    return { title, coverURL: cover(archive?.pic), durationSeconds: count(archive?.duration), ref: { kind: "video", id } };
   }).filter(Boolean);
 }
 

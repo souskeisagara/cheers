@@ -643,6 +643,7 @@ export function parseSeasonEpisodes(data) {
 export function toEpisodeSegments(parsed) {
   return parsed.map(ep => ({
     title: ep.title,
+    coverURL: cover(ep.cover),
     partID: ep.partID,
     durationSeconds: ep.durationSeconds,
     unavailable: ep.unavailable,

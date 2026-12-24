@@ -138,7 +138,8 @@ export function parseCourseEpisodes(data) {
       cid,
       payStatus,
       playable,
-      releaseDate: count(ep?.release_date)
+      releaseDate: count(ep?.release_date),
+      cover: ep?.cover
     });
   }
   return parsed;
@@ -147,6 +148,7 @@ export function parseCourseEpisodes(data) {
 export function toCourseSegments(parsed) {
   return parsed.map(ep => ({
     title: ep.title,
+    coverURL: cover(ep.cover),
     partID: ep.partID,
     durationSeconds: ep.durationSeconds,
     unavailable: ep.unavailable,
