@@ -1,6 +1,7 @@
 import { optionalData, payload, request } from "./auth.js";
 import { bumpCacheGeneration, cacheDelete, cacheGetJSON, cacheSetJSON, relationGeneration } from "./cache.js";
 import { fetchCourseSeason, parseCourseEpisodes, parseCourseID } from "./course.js";
+import { coverSource } from "./recommendations.js";
 import { fetchSeason, parseSeasonEpisodes, parseSeasonID, parseSectionEpisodes } from "./series.js";
 
 const api = "https://api.bilibili.com";
@@ -87,21 +88,60 @@ export async function view(ref, { allowMissing = false } = {}) {
   return payload(null, () => body);
 }
 
+const maxCommentImages = 9;
+const commentImageThumbSuffix = "@720w_720h.webp";
+const commentImageFullSuffix = "@1920w_1920h.jpg";
+const commentAvatarSuffix = "@96w_96h_1c.jpg";
+
+function commentAvatar(member) {
+  const raw = text(member?.avatar || member?.face);
+  if (!raw) return undefined;
+  const source = coverSource(raw);
+  if (source) return source + commentAvatarSuffix;
+  return raw.replace(/^(?:http:)?\/\//, "https://");
+}
+
+function positiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function commentImages(pictures) {
+  if (!Array.isArray(pictures) || pictures.length === 0) return [];
+  const images = [];
+  for (const picture of pictures) {
+    const source = coverSource(picture?.img_src);
+    if (!source) continue;
+    const width = positiveInteger(picture?.img_width);
+    const height = positiveInteger(picture?.img_height);
+    const entry = {
+      url: source + commentImageThumbSuffix,
+      fullURL: source + commentImageFullSuffix
+    };
+    if (width) entry.width = width;
+    if (height) entry.height = height;
+    images.push(entry);
+    if (images.length >= maxCommentImages) break;
+  }
+  return images;
+}
+
 function videoComment(reply, creator, pinned = false, preview = false) {
   const id = positiveID(reply?.rpid_str ?? reply?.rpid);
   let body = text(reply?.content?.message);
-  if (!id || !body) return undefined;
+  const images = commentImages(reply?.content?.pictures);
+  if (!id || (!body && images.length === 0)) return undefined;
   let replyToAuthor;
   const replyPrefix = /^\u56de\u590d\s*@([^:\uff1a\r\n]+?)\s*[:\uff1a]\s*(.*)$/s.exec(body);
   if (replyPrefix && replyPrefix[2].trim()) {
     replyToAuthor = replyPrefix[1].trim();
     body = replyPrefix[2].trim();
   }
-  const avatar = text(reply.member?.avatar).replace(/^(?:http:)?\/\//, "https://");
+  const avatar = commentAvatar(reply.member);
   return {
     id, body, author: text(reply.member?.uname),
     replyToAuthor: replyToAuthor || undefined,
-    avatarURL: avatar || undefined,
+    avatarURL: avatar,
+    images: images.length ? images : undefined,
     publishedAt: number(reply.ctime),
     location: text(reply.reply_control?.location) || undefined,
     likes: number(reply.like),
