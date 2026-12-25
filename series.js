@@ -419,6 +419,7 @@ async function readCalendar(signedIn, owner) {
       }
       for (const ep of (Array.isArray(raw?.episodes) ? raw.episodes : [])) {
         const sid = positiveID(ep?.season_id);
+        const epID = positiveID(ep?.episode_id) || positiveID(ep?.ep_id);
         const title = text(ep?.title);
         if (!sid || !title || bucket.seen.has(sid)) continue;
         bucket.seen.add(sid);
@@ -428,6 +429,7 @@ async function readCalendar(signedIn, owner) {
         const coverURL = cover(ep?.ep_cover || ep?.cover || ep?.square_cover);
         bucket.entries.push({
           time: text(ep?.pub_time) || "00:00",
+          episodeID: epID ? "ep" + epID : undefined,
           episodeLabel: epLabel || undefined,
           entry: {
             item: {
@@ -493,11 +495,20 @@ export function parseSeasonID(id) {
   return match ? match[1] : undefined;
 }
 
+export function parseEpisodeID(id) {
+  const match = /^ep([1-9]\d*)$/.exec(text(id));
+  return match ? match[1] : undefined;
+}
+
+function episodeSeasonKey(epID) {
+  return `season-ep:${epID}:${cacheGeneration(relationGeneration)}:${cacheGeneration("tracking")}`;
+}
+
 // Raw season payloads reach megabytes for long-running shows, beyond host.cache's
 // per-entry limit. Every caller receives this projection, cached or not, so a
 // field missing here surfaces immediately rather than only on cache hits.
-const seasonFields = ["season_title", "title", "total", "rating", "styles", "type_desc", "horizontal_cover_169",
-  "cover", "stat", "up_info", "evaluate", "new_ep", "publish", "rights", "user_status"];
+const seasonFields = ["season_id", "season_type", "season_title", "title", "total", "rating", "styles", "type_desc",
+  "horizontal_cover_169", "cover", "stat", "up_info", "evaluate", "new_ep", "publish", "rights", "user_status"];
 const seasonEpisodeFields = ["title", "long_title", "show_title", "id", "aid", "cid", "bvid", "duration", "status",
   "badge", "pub_time", "cover"];
 
@@ -540,6 +551,13 @@ export async function fetchSeason(seasonID) {
     data => data != null && typeof data === "object");
 }
 
+export async function fetchSeasonByEpisode(epID) {
+  const eid = positiveID(epID);
+  if (!eid) throw { code: "unsupported" };
+  return cached(episodeSeasonKey(eid), seasonTTL, async () => slimSeason(await pgcGet("/pgc/view/web/season", { ep_id: eid })),
+    data => data != null && typeof data === "object" && Boolean(positiveID(data.season_id)));
+}
+
 function parsePublishTimestamp(raw) {
   const value = text(raw);
   if (!value) return undefined;
@@ -557,14 +575,20 @@ function formatEpisodeTitle(ep, index) {
   const longTitle = text(ep?.long_title);
   const showTitle = text(ep?.show_title);
   if (longTitle) {
-    if (!epNum || /^\d+(?:\.\d+)?$/.test(epNum)) return longTitle;
+    if (!epNum) return longTitle;
+    if (/^\d+(?:\.\d+)?$/.test(epNum)) {
+      if (showTitle && showTitle.includes(epNum) && showTitle.includes(longTitle)) {
+        return showTitle;
+      }
+      return `\u7b2c${epNum}\u8bdd ${longTitle}`;
+    }
     return `${epNum} ${longTitle}`.trim();
   }
   if (showTitle) return showTitle;
   if (epNum) {
-    return /^\d+(?:\.\d+)?$/.test(epNum) ? `\u7b2c ${epNum} \u8bdd` : epNum;
+    return /^\d+(?:\.\d+)?$/.test(epNum) ? `\u7b2c${epNum}\u8bdd` : epNum;
   }
-  return `\u7b2c ${index + 1} \u96c6`;
+  return `\u7b2c${index + 1}\u96c6`;
 }
 
 function parseRawSeasonEpisode(ep, index, fallbackBadge = "") {
@@ -693,18 +717,37 @@ function mapRelatedSeason(row, excludeID) {
 }
 
 export async function getSeriesDetail(id, { includeSections = false, signedIn = false, loadDiscussion } = {}) {
-  const seasonID = parseSeasonID(id);
-  if (!seasonID) throw { code: "unsupported" };
-  const [data, relatedData, userStatus] = await Promise.all([
-    fetchSeason(seasonID),
-    includeSections
-      ? cached(`pgc-related:${seasonID}`, catalogTTL, () => pgcGet("/pgc/season/web/related/recommend", { season_id: seasonID }))
-          .catch(error => optionalData(error, null))
-      : Promise.resolve(null),
-    signedIn
-      ? pgcGet("/pgc/view/web/season/user/status", { season_id: seasonID }).catch(error => optionalData(error, null))
-      : Promise.resolve(null)
-  ]);
+  const clickedEpID = parseEpisodeID(id);
+  let seasonID = clickedEpID ? undefined : parseSeasonID(id);
+  if (!clickedEpID && !seasonID) throw { code: "unsupported" };
+  let data;
+  let relatedData;
+  let userStatus;
+  if (clickedEpID) {
+    data = await fetchSeasonByEpisode(clickedEpID);
+    seasonID = positiveID(data?.season_id);
+    if (!seasonID) throw { code: "expired" };
+    [relatedData, userStatus] = await Promise.all([
+      includeSections
+        ? cached(`pgc-related:${seasonID}`, catalogTTL, () => pgcGet("/pgc/season/web/related/recommend", { season_id: seasonID }))
+            .catch(error => optionalData(error, null))
+        : Promise.resolve(null),
+      signedIn
+        ? pgcGet("/pgc/view/web/season/user/status", { season_id: seasonID }).catch(error => optionalData(error, null))
+        : Promise.resolve(null)
+    ]);
+  } else {
+    [data, relatedData, userStatus] = await Promise.all([
+      fetchSeason(seasonID),
+      includeSections
+        ? cached(`pgc-related:${seasonID}`, catalogTTL, () => pgcGet("/pgc/season/web/related/recommend", { season_id: seasonID }))
+            .catch(error => optionalData(error, null))
+        : Promise.resolve(null),
+      signedIn
+        ? pgcGet("/pgc/view/web/season/user/status", { season_id: seasonID }).catch(error => optionalData(error, null))
+        : Promise.resolve(null)
+    ]);
+  }
   const title = text(data?.season_title || data?.title);
   if (!title) throw { code: "expired" };
   const score = data?.rating?.score ? `${data.rating.score} \u5206` : "";
@@ -712,6 +755,19 @@ export async function getSeriesDetail(id, { includeSections = false, signedIn = 
   const category = categoryParts.join(" \u00b7 ") || text(data?.type_desc) || "\u756a\u5267";
   const parsed = parseSeasonEpisodes(data);
   const segments = toEpisodeSegments(parsed);
+  let defaultPartID;
+  if (clickedEpID) {
+    const clicked = parsed.find(ep => !ep.unavailable && ep.epID === clickedEpID);
+    if (clicked?.partID) defaultPartID = clicked.partID;
+  }
+  if (!defaultPartID) {
+    const lastEpID = positiveID(userStatus?.progress?.last_ep_id ?? data?.user_status?.progress?.last_ep_id);
+    if (lastEpID) {
+      const lastEp = parsed.find(ep => !ep.unavailable && ep.epID === lastEpID);
+      if (lastEp?.partID) defaultPartID = lastEp.partID;
+    }
+  }
+  const defaultEp = defaultPartID ? parsed.find(ep => !ep.unavailable && ep.partID === defaultPartID) : undefined;
   const firstPlayable = parsed.find(ep => !ep.unavailable);
   const firstCommentEpisode = parsed.find(ep => !ep.unavailable && ep.aid) ?? parsed.find(ep => ep.aid) ?? parseSectionEpisodes(data).find(ep => ep.aid);
   const firstCover = data?.horizontal_cover_169 || data?.episodes?.[0]?.cover || firstPlayable?.cover || parsed[0]?.cover || data?.cover;
@@ -740,7 +796,7 @@ export async function getSeriesDetail(id, { includeSections = false, signedIn = 
       }).catch(error => (error?.code === "rateLimited" ? [] : optionalData(error, [])))
     : undefined;
   const access = seasonAccess(data, userStatus, parsed, signedIn);
-  const tracked = Boolean(signedIn && (userStatus?.follow === 1 || data?.user_status?.follow === 1));
+  const tracked = signedIn && (userStatus?.follow ?? data?.user_status?.follow) === 1;
   return {
     ref: { kind: "series", id: "ss" + seasonID },
     title,
@@ -748,7 +804,7 @@ export async function getSeriesDetail(id, { includeSections = false, signedIn = 
     creator,
     coverURL: poster(data?.cover) || cover(firstCover),
     backdropURL: landscape(firstCover),
-    durationSeconds: firstPlayable?.durationSeconds,
+    durationSeconds: defaultEp?.durationSeconds ?? firstPlayable?.durationSeconds,
     views,
     category,
     quality: text(data?.new_ep?.desc) || score || undefined,
@@ -756,6 +812,7 @@ export async function getSeriesDetail(id, { includeSections = false, signedIn = 
       publishedAt,
       comments,
       access,
+      defaultPartID,
       engagement: { tracked },
       segments: segments.length ? segments : undefined,
       segmentKind: segments.length ? "parts" : undefined,

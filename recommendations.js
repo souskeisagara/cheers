@@ -250,7 +250,7 @@ async function sections(row) {
 }
 
 export async function getItem({ kind, id, includeSections = false, signedIn = false }) {
-  if (kind === "series") return getSeriesDetail(id, { includeSections, signedIn, loadDiscussion: videoDiscussion });
+  if (kind === "series" || kind === "episode") return getSeriesDetail(id, { includeSections, signedIn, loadDiscussion: videoDiscussion });
   if (kind === "course") return getCourseDetail(id, { includeSections, signedIn, loadDiscussion: videoDiscussion });
   if (kind === "live") return getLiveDetail(id, { signedIn });
   if (kind !== "video" || !/^BV[a-zA-Z0-9]+$/.test(id)) throw { code: "unsupported" };

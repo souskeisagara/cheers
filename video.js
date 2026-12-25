@@ -2,7 +2,7 @@ import { optionalData, payload, request } from "./auth.js";
 import { bumpCacheGeneration, cacheDelete, cacheGetJSON, cacheSetJSON, relationGeneration } from "./cache.js";
 import { fetchCourseSeason, parseCourseEpisodes, parseCourseID } from "./course.js";
 import { coverSource } from "./recommendations.js";
-import { fetchSeason, parseSeasonEpisodes, parseSeasonID, parseSectionEpisodes } from "./series.js";
+import { fetchSeason, fetchSeasonByEpisode, parseEpisodeID, parseSeasonEpisodes, parseSeasonID, parseSectionEpisodes } from "./series.js";
 
 const api = "https://api.bilibili.com";
 
@@ -49,12 +49,16 @@ function forgetView(ref) {
 }
 
 export async function view(ref, { allowMissing = false } = {}) {
-  if (ref?.kind === "series") {
-    const seasonID = parseSeasonID(ref.id);
-    if (!seasonID) throw { code: "permission" };
-    const data = await fetchSeason(seasonID);
+  if (ref?.kind === "series" || ref?.kind === "episode") {
+    const epID = ref.kind === "episode" ? parseEpisodeID(ref.id) : undefined;
+    const seasonID = epID ? undefined : parseSeasonID(ref.id);
+    if (!epID && !seasonID) throw { code: "permission" };
+    const data = epID ? await fetchSeasonByEpisode(epID) : await fetchSeason(seasonID);
     const episodes = parseSeasonEpisodes(data);
-    const first = episodes.find(ep => !ep.unavailable && ep.aid) ?? episodes.find(ep => ep.aid) ?? parseSectionEpisodes(data).find(ep => ep.aid);
+    const first = (epID ? episodes.find(ep => ep.epID === epID && ep.aid) : undefined)
+      ?? episodes.find(ep => !ep.unavailable && ep.aid)
+      ?? episodes.find(ep => ep.aid)
+      ?? parseSectionEpisodes(data).find(ep => ep.aid);
     if (!first?.aid) {
       if (allowMissing) return null;
       throw { code: "expired" };
@@ -172,7 +176,7 @@ export async function videoDiscussion(row, fallback) {
 }
 
 export async function videoComments({ ref, order, threadID, page = 0 }) {
-  const row = await view(ref, { allowMissing: ref?.kind === "series" || ref?.kind === "course" });
+  const row = await view(ref, { allowMissing: ref?.kind === "series" || ref?.kind === "episode" || ref?.kind === "course" });
   if (!row) return { comments: [] };
   const oid = positiveID(row?.aid);
   const creator = positiveID(row?.owner?.mid);

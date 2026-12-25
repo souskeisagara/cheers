@@ -4,7 +4,7 @@ import { collection, cover, parts } from "./recommendations.js";
 import { fetchCourseSeason, isCourseOwned, parseCourseEpisodes, parseCourseID, toCourseSegments } from "./course.js";
 import { resolveInteractiveBranch } from "./interactive.js";
 import { resolveLivePlayback } from "./live.js";
-import { fetchSeason, parseSeasonEpisodes, parseSeasonID, toEpisodeSegments } from "./series.js";
+import { fetchSeason, fetchSeasonByEpisode, parseEpisodeID, parseSeasonEpisodes, parseSeasonID, toEpisodeSegments } from "./series.js";
 import { post, view } from "./video.js";
 import { signWbiParams } from "./wbi.js";
 
@@ -288,16 +288,18 @@ function directStream(data) {
 }
 
 async function resolveSeriesPlayback({ ref, partID, quality, preferredQuality = "", hdr = false, hevc = false, signedIn = false }) {
-  const seasonID = parseSeasonID(ref?.id);
-  if (!seasonID) throw { code: "unsupported" };
+  const clickedEpID = ref?.kind === "episode" ? parseEpisodeID(ref.id) : undefined;
+  const seasonID = clickedEpID ? undefined : parseSeasonID(ref?.id);
+  if (!clickedEpID && !seasonID) throw { code: "unsupported" };
   const selection = Number(quality ?? 0);
   if (selection && !qualityLabels[selection]) throw { code: "unsupported" };
 
-  const season = await fetchSeason(seasonID);
+  const season = clickedEpID ? await fetchSeasonByEpisode(clickedEpID) : await fetchSeason(seasonID);
   const parsed = parseSeasonEpisodes(season);
   const episodes = toEpisodeSegments(parsed);
-  const chosenEp = partID
-    ? parsed.find(ep => !ep.unavailable && (ep.partID === partID || ep.epID === partID))
+  const targetPart = partID || clickedEpID;
+  const chosenEp = targetPart
+    ? parsed.find(ep => !ep.unavailable && (ep.partID === targetPart || ep.epID === targetPart))
     : parsed.find(ep => !ep.unavailable);
   if (!chosenEp) {
     if (partID) throw { code: "permission" };
@@ -306,7 +308,7 @@ async function resolveSeriesPlayback({ ref, partID, quality, preferredQuality = 
   const epID = chosenEp.epID;
   const aid = chosenEp.aid;
   const cid = chosenEp.cid;
-  const resolvedPartID = partID || chosenEp.partID || cid || epID;
+  const resolvedPartID = chosenEp.partID || partID || cid || epID;
   if (!resolvedPartID) throw { code: "permission" };
 
   const paid = chosenEp.epStatus === 6 || chosenEp.epStatus === 7 || chosenEp.epStatus === 8 || chosenEp.epStatus === 9;
@@ -505,7 +507,7 @@ export async function resolvePlayback({ ref, partID, quality, preferredQuality =
   if (ref?.kind === "live") {
     return resolveLivePlayback({ ref, partID, quality, preferredQuality, line, hevc, signedIn });
   }
-  if (ref?.kind === "series") {
+  if (ref?.kind === "series" || ref?.kind === "episode") {
     return resolveSeriesPlayback({ ref, partID, quality, preferredQuality, hdr, hevc, signedIn });
   }
   if (ref?.kind === "course") {
@@ -617,9 +619,34 @@ export async function readSubtitles({ track }) {
 
 export async function reportPlayback({ data, secret }) {
   if (!id(data?.itemID) || !id(data?.partID) || !secret?.csrf) throw { code: "permission" };
-  await post("/x/v2/history/report", {
-    aid: data.itemID, cid: data.partID, progress: data.finished ? -1 : data.seconds, platform: "web", csrf: secret.csrf
-  });
+  const fields = {
+    aid: data.itemID,
+    cid: data.partID,
+    progress: data.finished ? -1 : data.seconds,
+    platform: "web",
+    csrf: secret.csrf
+  };
+  if (data?.ref?.kind === "series" || data?.ref?.kind === "episode") {
+    const sid = data.ref.kind === "series" ? parseSeasonID(data.ref.id) : undefined;
+    const clickedEpID = data.ref.kind === "episode" ? parseEpisodeID(data.ref.id) : undefined;
+    const season = sid
+      ? await fetchSeason(sid).catch(() => undefined)
+      : (clickedEpID ? await fetchSeasonByEpisode(clickedEpID).catch(() => undefined) : undefined);
+    const resolvedSID = id(season?.season_id) || sid;
+    const parsed = season ? parseSeasonEpisodes(season) : [];
+    const ep = parsed.find(item => item.cid === data.partID || item.partID === data.partID || (clickedEpID && item.epID === clickedEpID));
+    const epID = ep?.epID || clickedEpID;
+    if (resolvedSID && epID) {
+      fields.sid = resolvedSID;
+      fields.epid = epID;
+      fields.type = 4;
+      const subType = Number(season?.season_type);
+      if (Number.isSafeInteger(subType) && subType > 0) {
+        fields.sub_type = subType;
+      }
+    }
+  }
+  await post("/x/v2/history/report", fields);
   return {};
 }
 

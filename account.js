@@ -55,13 +55,23 @@ function historyItem(item) {
   const id = identifier(history.bvid || history.oid || item.kid);
   if (!id) return undefined;
   const oid = identifier(history.oid);
-  const ref = history.bvid ? { kind: "video", id: history.bvid } : undefined;
+  const epid = identifier(history.epid);
+  const pgcEpID = history.business === "pgc" && positiveID(epid) ? epid : undefined;
+  const pgcSeasonID = history.business === "pgc" && positiveID(oid) ? oid : undefined;
+  const ref = pgcEpID
+    ? { kind: "episode", id: "ep" + pgcEpID }
+    : (pgcSeasonID
+        ? { kind: "series", id: "ss" + pgcSeasonID }
+        : (history.bvid ? { kind: "video", id: history.bvid } : undefined));
+  const showTitle = typeof item.show_title === "string" ? item.show_title.trim() : "";
+  const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+  const subtitle = item.author_name || showTitle || badge;
   const mid = identifier(item.author_mid);
   const avatarURL = accountArtwork(item.author_face, "96w_96h");
   return {
     id: (history.business || "video") + ":" + id,
     title: item.title,
-    subtitle: item.author_name || "",
+    subtitle,
     time: timestamp(item.view_at),
     coverURL: favoriteCover(item.cover || item.covers?.[0]),
     creatorAvatarURL: avatarURL,
@@ -74,6 +84,7 @@ function historyItem(item) {
     item: ref ? {
       ref,
       title: item.title,
+      subtitle: showTitle || undefined,
       coverURL: cover(item.cover || item.covers?.[0]),
       durationSeconds: count(item.duration),
       progressSeconds: count(item.progress),
